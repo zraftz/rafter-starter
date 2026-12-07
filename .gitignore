@@ -1,2 +1,3 @@
 /target/
 /.starter/
+/scripts/__pycache__/

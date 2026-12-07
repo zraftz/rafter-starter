@@ -17,12 +17,14 @@ use crate::{
     Result,
 };
 
-const MAX_LINE_BYTES: usize = 2 * MAX_TOKEN_BYTES + 128;
+const MAX_REQUEST_BYTES: usize = 2 * MAX_TOKEN_BYTES + 128;
+const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(250);
 const RESPONSE_TIMEOUT: Duration = CLIENT_DEADLINE.saturating_add(Duration::from_secs(1));
 
 enum Request<'a> {
     Status,
+    Diagnostics,
     Put(&'a str, &'a str),
     Get(&'a str),
     Compact,
@@ -33,6 +35,7 @@ impl<'a> Request<'a> {
     fn parse(words: &[&'a str]) -> io::Result<Self> {
         match words {
             ["status"] => Ok(Self::Status),
+            ["diagnostics"] => Ok(Self::Diagnostics),
             ["put", key, value] => {
                 validate_token(key)?;
                 validate_token(value)?;
@@ -46,7 +49,7 @@ impl<'a> Request<'a> {
             ["stop"] => Ok(Self::Stop),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "expected status, put KEY VALUE, get KEY, compact, or stop",
+                "expected status, diagnostics, put KEY VALUE, get KEY, compact, or stop",
             )),
         }
     }
@@ -80,7 +83,7 @@ pub(crate) fn client(node_id: NodeId, base: u16, words: &[String]) -> Result<()>
     let mut stream = TcpStream::connect_timeout(&client_address(base, node_id), REQUEST_TIMEOUT)?;
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
     writeln!(stream, "{}", parts.join(" "))?;
-    let response = read_line(&mut stream, RESPONSE_TIMEOUT)?;
+    let response = read_line(&mut stream, RESPONSE_TIMEOUT, MAX_RESPONSE_BYTES)?;
     if let Some(error) = response.strip_prefix("ERR ") {
         return Err(io::Error::other(error).into());
     }
@@ -92,12 +95,15 @@ pub(crate) fn client(node_id: NodeId, base: u16, words: &[String]) -> Result<()>
 }
 
 fn process(replica: &mut Replica, stream: &mut TcpStream) -> Result<bool> {
-    let line = read_line(stream, REQUEST_TIMEOUT);
+    let line = read_line(stream, REQUEST_TIMEOUT, MAX_REQUEST_BYTES);
     let response = match line.as_deref() {
         Ok(line) => {
             let words: Vec<_> = line.split_ascii_whitespace().collect();
             match Request::parse(&words) {
                 Ok(Request::Status) => replica.status()?,
+                Ok(Request::Diagnostics) => replica
+                    .diagnostics()
+                    .unwrap_or_else(|error| format!("ERR diagnostics: {error}")),
                 Ok(Request::Put(key, value)) => replica.put(key.to_owned(), value.to_owned())?,
                 Ok(Request::Get(key)) => replica.get(key.to_owned())?,
                 Ok(Request::Compact) => replica.compact()?,
@@ -124,7 +130,7 @@ fn respond(stream: &mut TcpStream, response: &str) {
     }
 }
 
-fn read_line(stream: &mut TcpStream, timeout: Duration) -> io::Result<String> {
+fn read_line(stream: &mut TcpStream, timeout: Duration, maximum: usize) -> io::Result<String> {
     let deadline = Instant::now() + timeout;
     let mut input = Vec::new();
     let mut buffer = [0; 512];
@@ -144,7 +150,7 @@ fn read_line(stream: &mut TcpStream, timeout: Duration) -> io::Result<String> {
         let chunk = &buffer[..count];
         let line_end = chunk.iter().position(|byte| *byte == b'\n');
         let body = &chunk[..line_end.unwrap_or(chunk.len())];
-        if input.len() + body.len() > MAX_LINE_BYTES {
+        if input.len() + body.len() > maximum {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
         }
         input.extend_from_slice(body);

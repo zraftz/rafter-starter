@@ -23,7 +23,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const GROUP_ID: &str = "starter-kv";
 const NODE_IDS: [NodeId; 3] = [NodeId(1), NodeId(2), NodeId(3)];
 
-const USAGE: &str = "usage: rafter-starter serve ROOT NODE BASE_PORT\n       rafter-starter client NODE BASE_PORT status|put KEY VALUE|get KEY|compact|stop";
+const USAGE: &str = "usage: rafter-starter serve ROOT NODE BASE_PORT\n       rafter-starter client NODE BASE_PORT status|diagnostics|put KEY VALUE|get KEY|compact|stop";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();

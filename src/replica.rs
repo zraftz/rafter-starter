@@ -12,7 +12,7 @@ use std::{
 
 use rafter::{
     ApplicationSnapshotKind, ApplicationSnapshotMetadata, ApplicationSnapshotVersion, LogIndex,
-    NodeConfig, NodeId, RaftSnapshotMetadata, Role, SnapshotGroupId, Term,
+    Message, NodeConfig, NodeId, RaftSnapshotMetadata, Role, SnapshotGroupId, Term,
 };
 use rafter_app::{
     group::RaftGroup,
@@ -55,6 +55,7 @@ pub(crate) struct Replica {
     transport: PeerTransport,
     checkpoint_path: PathBuf,
     checkpoint_epoch: u64,
+    snapshot_chunks_received: u64,
     next_tick: Instant,
 }
 
@@ -126,12 +127,16 @@ impl Replica {
             transport,
             checkpoint_path,
             checkpoint_epoch,
+            snapshot_chunks_received: 0,
             next_tick: Instant::now() + TICK,
         })
     }
 
     pub(crate) fn advance(&mut self) -> Result<()> {
         for envelope in self.transport.inbound().drain(128)? {
+            if matches!(envelope.message, Message::InstallSnapshotChunk(_)) {
+                self.snapshot_chunks_received = self.snapshot_chunks_received.saturating_add(1);
+            }
             let delivered = self.driver.deliver(envelope);
             self.persist_checkpoint()?;
             match delivered {
@@ -164,6 +169,34 @@ impl Replica {
                 status.snapshot_index.0,
             )
         })?)
+    }
+
+    pub(crate) fn diagnostics(&self) -> Result<String> {
+        let (raft, snapshot, (source_resolved, source_refused)) =
+            self.driver.with_group(|group| {
+                let runtime = group.runtime();
+                (
+                    group.metrics(),
+                    runtime.snapshot_transfer_status(),
+                    runtime.snapshot_store().source_counters(),
+                )
+            })?;
+        let mut peers = Vec::new();
+        for node in NODE_IDS.into_iter().filter(|node| *node != raft.node_id) {
+            peers.push(self.transport.peer_diagnostics(&peer::peer_id(node)?)?);
+        }
+        let transport = self.transport.diagnostics();
+        let queues = self.transport.queue_depths()?;
+        let terminal_failure = self.transport.terminal_failure();
+        let refused_sends = self.driver.refused_sends();
+        let received_chunks = self.snapshot_chunks_received;
+        Ok(format!(
+            "OK diagnostics raft={raft:?} snapshot={snapshot:?} \
+             source_resolved={source_resolved} source_refused={source_refused} \
+             received_chunks={received_chunks} refused_sends={refused_sends} \
+             transport={transport:?} queues={queues:?} terminal_failure={terminal_failure:?} \
+             peers={peers:?}"
+        ))
     }
 
     pub(crate) fn put(&mut self, key: String, value: String) -> Result<String> {

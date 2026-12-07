@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Build two exact Rafter kernel revisions with the pinned starter stack."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+KERNELS = {
+    "baseline": "53f472c5f152312e985f18f80768488e2b6f4756",
+    "candidate": "a31a61f063b00fe09bc68737291e46f295ace3cd",
+}
+COMPANIONS = {
+    "rafter-app": "29feedeb2d32728a846cd11968a993155c490538",
+    "rafter-runtime": "ff937c423319375076b9dd71ad1ad0f08d230beb",
+    "rafter-transport": "fc979644c386f018f3e1c0e6acd26495a1ef086e",
+}
+CRATES = {
+    "rafter": "rafter",
+    "rafter-app": "rafter-app/crates/rafter-app",
+    "rafter-service": "rafter-app/crates/rafter-service",
+    "rafter-runtime": "rafter-runtime/crates/rafter-runtime",
+    "rafter-runtime-api": "rafter-runtime/crates/rafter-runtime-api",
+    "rafter-storage": "rafter-runtime/crates/rafter-storage",
+    "rafter-crc32": "rafter-runtime/crates/rafter-crc32",
+    "rafter-codec": "rafter-transport/crates/rafter-codec",
+    "rafter-transport-tls": "rafter-transport/crates/rafter-transport-tls",
+}
+COMMIT_HASH = re.compile(r"[0-9a-f]{40}")
+GIT_DEPENDENCY = re.compile(
+    r'^([\w-]+) = \{ git = "https://github\.com/zraftz/[\w-]+\.git", '
+    r'rev = "[0-9a-f]{40}" \}$',
+    re.MULTILINE,
+)
+GIT_SOURCE = re.compile(
+    r'^source = "git\+https://github\.com/zraftz/[\w-]+\.git\?rev=[0-9a-f]{40}#[0-9a-f]{40}"\n',
+    re.MULTILINE,
+)
+
+
+def contains_commit(repo, revision):
+    if not (repo / ".git").exists():
+        return False
+    result = subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0 and result.stdout.strip() == revision
+
+
+def fetch_commit(repo, name, revision):
+    has_checkout = (repo / ".git").exists()
+    if not has_checkout:
+        if repo.exists() and (not repo.is_dir() or any(repo.iterdir())):
+            raise ValueError(f"cannot initialize a Git checkout in {repo}")
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "--quiet", repo], check=True)
+    command = ["git", "-C", repo, "fetch", "--no-tags", "--no-write-fetch-head"]
+    shallow = not has_checkout or subprocess.check_output(
+        ["git", "-C", repo, "rev-parse", "--is-shallow-repository"], text=True
+    ).strip() == "true"
+    if shallow:
+        command.append("--depth=1")
+    command.extend([f"https://github.com/zraftz/{name}.git", revision])
+    subprocess.run(command, check=True)
+
+
+def archive(repo, revision, destination):
+    if not contains_commit(repo, revision):
+        raise ValueError(f"{repo} does not contain the pinned commit {revision}")
+    contents = subprocess.check_output(["git", "-C", repo, "archive", revision])
+    destination.mkdir()
+    subprocess.run(["tar", "-xf", "-", "-C", destination], input=contents, check=True)
+
+
+def localize_sources(sources, repositories):
+    # Resolve every owned crate from the archived commit instead of Cargo's Git cache.
+    for repo in repositories:
+        manifest = sources / repo / "Cargo.toml"
+        original = manifest.read_text()
+        localized = GIT_DEPENDENCY.sub(
+            lambda match: f'{match[1]} = {{ path = "../{CRATES[match[1]]}" }}', original
+        )
+        if localized != original:
+            manifest.write_text(localized)
+
+    lockfile = sources / "rafter-starter" / "Cargo.lock"
+    original_digest = sha256(lockfile)
+    original = lockfile.read_text()
+    original_packages = tomllib.loads(original)["package"]
+    git_crates = {
+        item["name"] for item in original_packages if item.get("source", "").startswith("git+")
+    }
+    if git_crates != CRATES.keys():
+        raise ValueError(f"starter lockfile does not pin the expected Rafter crates: {sorted(git_crates)}")
+    localized, edits = GIT_SOURCE.subn("", original)
+    if edits != len(CRATES):
+        raise ValueError("starter lockfile contains an unexpected Git source")
+    kernel_manifest = sources / "rafter" / "Cargo.toml"
+    kernel_version = tomllib.loads(kernel_manifest.read_text())["package"]["version"]
+    if not isinstance(kernel_version, str):
+        raise ValueError("the kernel manifest must declare its package version")
+    old_version = next(item["version"] for item in original_packages if item["name"] == "rafter")
+    kernel_entry = '\n[[package]]\nname = "rafter"\nversion = '
+    old_entry = kernel_entry + json.dumps(old_version) + "\n"
+    if localized.count(old_entry) != 1:
+        raise ValueError("starter lockfile does not contain a unique kernel package entry")
+    localized = localized.replace(old_entry, kernel_entry + json.dumps(kernel_version) + "\n", 1)
+    # Cargo verifies the dependency graph with every registry record unchanged.
+    lockfile.write_text(localized)
+    return original_digest, sha256(lockfile)
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def main():
+    starter = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path, help="new directory for builds and receipts")
+    parser.add_argument(
+        "--source-root", type=Path, default=starter.parent,
+        help="directory with the four component Git clones",
+    )
+    parser.add_argument(
+        "--starter-rev", help="full starter commit hash, defaults to the checkout's HEAD"
+    )
+    for variant, revision in KERNELS.items():
+        parser.add_argument(
+            f"--{variant}-kernel", default=revision, metavar="COMMIT",
+            help=f"full kernel commit hash for the {variant} build",
+        )
+    parser.add_argument(
+        "--fetch-missing", action="store_true",
+        help="fetch missing exact commits from the zraftz component repositories",
+    )
+    parser.add_argument(
+        "--target-dir", type=Path, help="reuse a Cargo target directory across builds"
+    )
+    parser.add_argument("--offline", action="store_true", help="use the local Cargo registry cache")
+    args = parser.parse_args()
+
+    root = args.directory.resolve()
+    source_root = args.source_root.resolve()
+    starter_rev = args.starter_rev or subprocess.check_output(
+        ["git", "-C", starter, "rev-parse", "HEAD"], text=True
+    ).strip()
+    if not COMMIT_HASH.fullmatch(starter_rev):
+        parser.error("--starter-rev must be a full commit hash")
+    kernels = {"baseline": args.baseline_kernel, "candidate": args.candidate_kernel}
+    for variant, revision in kernels.items():
+        if not COMMIT_HASH.fullmatch(revision):
+            parser.error(f"--{variant}-kernel must be a full commit hash")
+    if kernels["baseline"] == kernels["candidate"]:
+        parser.error("baseline and candidate kernel commits must differ")
+
+    root.mkdir()
+    target = args.target_dir.resolve() if args.target_dir else root / "target"
+    target.mkdir(parents=True, exist_ok=True)
+    tools = {
+        tool: subprocess.check_output([tool, "--version"], text=True).strip()
+        for tool in ("cargo", "rustc")
+    }
+    for variant, kernel in kernels.items():
+        folder = root / variant
+        sources = folder / "sources"
+        sources.mkdir(parents=True)
+        revisions = {"rafter": kernel, **COMPANIONS, "rafter-starter": starter_rev}
+        for repo, revision in revisions.items():
+            checkout = starter if repo == "rafter-starter" else source_root / repo
+            if args.fetch_missing and repo != "rafter-starter" and not contains_commit(checkout, revision):
+                fetch_commit(checkout, repo, revision)
+            archive(checkout, revision, sources / repo)
+        release_lock, build_lock = localize_sources(sources, revisions)
+        command = ["cargo", "build", "--locked", "--target-dir", target]
+        if args.offline:
+            command.append("--offline")
+        binary = folder / "rafter-starter"
+        # Both variants use the same Cargo output name. Hold the lock through
+        # the copy if multiple runs reuse this target directory.
+        with (target / ".build-rolling.lock").open("a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            subprocess.run(command, cwd=sources / "rafter-starter", check=True)
+            shutil.copy2(target / "debug/rafter-starter", binary)
+        receipt = {
+            "schema": 1,
+            "variant": variant,
+            "revisions": revisions,
+            "tools": tools,
+            "source_lockfile_sha256": release_lock,
+            "lockfile_sha256": build_lock,
+            "binary": binary.name,
+            "binary_sha256": sha256(binary),
+        }
+        (folder / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        print(binary, flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"build-rolling: {error}")

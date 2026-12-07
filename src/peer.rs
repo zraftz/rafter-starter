@@ -161,7 +161,7 @@ fn cluster_id(root: &Path) -> Result<ClusterId> {
     Ok(ClusterId::new(&format!("rafter-starter-{id}"))?)
 }
 
-fn peer_id(node_id: NodeId) -> Result<PeerId> {
+pub(crate) fn peer_id(node_id: NodeId) -> Result<PeerId> {
     if !NODE_IDS.contains(&node_id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
