@@ -25,26 +25,39 @@ The script prints the path to the retained data and logs.
 
 ## Check a rolling upgrade and rollback
 
-Use Python 3.11+ and two built starter executables. Build each revision with
-`cargo build --locked` in a separate checkout or target directory so you keep
-both binaries.
+Build the pinned kernel pair from a committed starter checkout using Python
+3.11+ and the four sibling component Git clones. Both builds share the same
+starter, runtime, application, and transport revisions. The helper uses
+Cargo's locked graph and records each build's source revisions, lockfile
+digest, and binary digest.
 
 ```sh
-./scripts/rolling.py /path/to/baseline/rafter-starter /path/to/candidate/rafter-starter
+./scripts/build-rolling.py /path/to/builds
+./scripts/rolling.py --build-dir /path/to/builds --run-dir /path/to/new-run
 ```
 
 The harness starts three baseline nodes, replaces them one at a time with
 the candidate, then rolls all three back using the same node IDs, data
 directories, and TLS identities. Each direction starts by replacing the
-leader. While each node is down, the surviving quorum must commit a write.
-The restarted node must catch up before the next swap. The first swap in
-each direction checks snapshot installation across versions. The remaining
-swaps exercise log catch-up. Linearizable reads check every acknowledged write
-throughout the run.
+leader, so the two survivors must elect and commit a write. The first swap
+in each direction forces the returning replica to install a snapshot from
+the other build. The remaining swaps exercise log catch-up.
 
-The harness prints both binary hashes and keeps the node logs and state. Use
-`--run-dir PATH` to choose a new directory, `--base-port PORT` to change the
-six consecutive loopback ports, or `--crash` to use SIGKILL at each swap.
+A background writer and reader share a KV key through the upgrade and
+rollback. The harness checks the observed values and reports the longest
+gaps between successful reads and writes. `history.jsonl` records each attempt,
+including writes with unknown outcomes, and the node replacement phases.
+
+Follow the live run with `tail -F /path/to/new-run/rolling.log`. The directory
+also retains both build receipts, replica logs, and data. Pending snapshot
+catch-up saves a `diagnostics-*.json` capture after four seconds and again if
+it times out. Each capture includes the live replicas' Raft, snapshot, and
+per-peer TLS state.
+
+Pass `--crash` to use SIGKILL at each swap or `--base-port` to change the
+six consecutive loopback ports. For an existing pair of executables, pass
+the two paths in place of `--build-dir`. Those builds can supply transport
+diagnostics if they implement the starter's `diagnostics` command.
 
 ## Run the nodes yourself
 
