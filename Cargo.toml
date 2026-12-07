@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 rafter = { git = "https://github.com/zraftz/rafter.git", rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0" }
-rafter-app = { git = "https://github.com/zraftz/rafter-app.git", rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495" }
-rafter-runtime = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
-rafter-service = { git = "https://github.com/zraftz/rafter-app.git", rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495" }
-rafter-storage = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
-rafter-transport-tls = { git = "https://github.com/zraftz/rafter-transport.git", rev = "242441e4caf3368ec7bea3059f0f4c89d39542de" }
+rafter-app = { git = "https://github.com/zraftz/rafter-app.git", rev = "e6bb1f0ccc52dcaf1dd04ae00c096ccd59f8b42e" }
+rafter-runtime = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "ac8c67a4c4f75590f2bc8aafe09e4dc48d20083d" }
+rafter-service = { git = "https://github.com/zraftz/rafter-app.git", rev = "e6bb1f0ccc52dcaf1dd04ae00c096ccd59f8b42e" }
+rafter-storage = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "ac8c67a4c4f75590f2bc8aafe09e4dc48d20083d" }
+rafter-transport-tls = { git = "https://github.com/zraftz/rafter-transport.git", rev = "79c974f89c0025b9a0b409ecfdf84ed203f2f091" }

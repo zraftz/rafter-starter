@@ -25,6 +25,10 @@ const RESPONSE_TIMEOUT: Duration = CLIENT_DEADLINE.saturating_add(Duration::from
 enum Request<'a> {
     Status,
     Diagnostics,
+    Drain,
+    DrainStatus,
+    Resume,
+    Transfer(NodeId),
     Put(&'a str, &'a str),
     Get(&'a str),
     Compact,
@@ -36,6 +40,21 @@ impl<'a> Request<'a> {
         match words {
             ["status"] => Ok(Self::Status),
             ["diagnostics"] => Ok(Self::Diagnostics),
+            ["drain"] => Ok(Self::Drain),
+            ["drain-status"] => Ok(Self::DrainStatus),
+            ["resume"] => Ok(Self::Resume),
+            ["transfer", target] => {
+                let target = target.parse().map(NodeId).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "invalid transfer target")
+                })?;
+                if !crate::NODE_IDS.contains(&target) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "transfer target is outside the starter cluster",
+                    ));
+                }
+                Ok(Self::Transfer(target))
+            }
             ["put", key, value] => {
                 validate_token(key)?;
                 validate_token(value)?;
@@ -49,7 +68,7 @@ impl<'a> Request<'a> {
             ["stop"] => Ok(Self::Stop),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "expected status, diagnostics, put KEY VALUE, get KEY, compact, or stop",
+                "expected status, diagnostics, drain, drain-status, resume, transfer NODE, put KEY VALUE, get KEY, compact, or stop",
             )),
         }
     }
@@ -104,6 +123,18 @@ fn process(replica: &mut Replica, stream: &mut TcpStream) -> Result<bool> {
                 Ok(Request::Diagnostics) => replica
                     .diagnostics()
                     .unwrap_or_else(|error| format!("ERR diagnostics: {error}")),
+                Ok(Request::Drain) => replica
+                    .admission(Some(true))
+                    .unwrap_or_else(|error| format!("ERR drain: {error}")),
+                Ok(Request::DrainStatus) => replica
+                    .admission(None)
+                    .unwrap_or_else(|error| format!("ERR drain status: {error}")),
+                Ok(Request::Resume) => replica
+                    .admission(Some(false))
+                    .unwrap_or_else(|error| format!("ERR resume: {error}")),
+                Ok(Request::Transfer(target)) => replica
+                    .transfer(target)
+                    .unwrap_or_else(|error| format!("ERR transfer: {error}")),
                 Ok(Request::Put(key, value)) => replica.put(key.to_owned(), value.to_owned())?,
                 Ok(Request::Get(key)) => replica.get(key.to_owned())?,
                 Ok(Request::Compact) => replica.compact()?,

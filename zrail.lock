@@ -6,9 +6,9 @@ contract_sha256 = "6d986ca0fde932fe6f8dbf5dfb7a858a6597c644cbf5a26de257a2f17e373
 ratchet = []
 
 [analysis]
-inventory_sha256 = "019724927906fc686cf47355d3db499cc18e3aabbe37cc634fbb8ef8eff0890f"
+inventory_sha256 = "3b53e4822b8b59b1736e1778414060b77669d4d1068ea9ea4bd3bb6dc63f2f8e"
 exclusions_sha256 = "558ec057ec16458b06b14492225f2c7fc82945aacba1d6ebd42f6bd7290a43d9"
-cargo_lock_sha256 = "1ebc5f67fc7befdd28a49b2c88f815ae747dd6376b58ca9242383b989d7fa7c0"
+cargo_lock_sha256 = "e458ce22d6cbe8c593b25feeef20f97390c09a5d8afabec6379381657fa98518"
 cargo_features_sha256 = "af04c04563fcbd550cc169c90d09286406f9ed154160dfa537d3deb4ee10bf8f"
 feature_worlds_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 feature_worlds = 0
@@ -17,8 +17,8 @@ targets = 1
 physical_rust_files = 9
 base_source_contexts = 17
 derived_source_contexts = 0
-source_facts = 4041
-projection_queries = 10189
+source_facts = 4427
+projection_queries = 11015
 projected_facts = 0
 unresolved_bindings = 0
 analyzer_semantics = 6
@@ -54,7 +54,7 @@ default_features = true
 [package.dependency.source]
 kind = "git"
 repository = "https://github.com/zraftz/rafter-app.git"
-rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495"
+rev = "e6bb1f0ccc52dcaf1dd04ae00c096ccd59f8b42e"
 
 [[package.dependency]]
 alias = "rafter-runtime"
@@ -67,7 +67,7 @@ default_features = true
 [package.dependency.source]
 kind = "git"
 repository = "https://github.com/zraftz/rafter-runtime.git"
-rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17"
+rev = "ac8c67a4c4f75590f2bc8aafe09e4dc48d20083d"
 
 [[package.dependency]]
 alias = "rafter-service"
@@ -80,7 +80,7 @@ default_features = true
 [package.dependency.source]
 kind = "git"
 repository = "https://github.com/zraftz/rafter-app.git"
-rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495"
+rev = "e6bb1f0ccc52dcaf1dd04ae00c096ccd59f8b42e"
 
 [[package.dependency]]
 alias = "rafter-storage"
@@ -93,7 +93,7 @@ default_features = true
 [package.dependency.source]
 kind = "git"
 repository = "https://github.com/zraftz/rafter-runtime.git"
-rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17"
+rev = "ac8c67a4c4f75590f2bc8aafe09e4dc48d20083d"
 
 [[package.dependency]]
 alias = "rafter-transport-tls"
@@ -106,4 +106,4 @@ default_features = true
 [package.dependency.source]
 kind = "git"
 repository = "https://github.com/zraftz/rafter-transport.git"
-rev = "242441e4caf3368ec7bea3059f0f4c89d39542de"
+rev = "79c974f89c0025b9a0b409ecfdf84ed203f2f091"

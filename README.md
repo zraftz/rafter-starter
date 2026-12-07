@@ -64,6 +64,19 @@ six consecutive loopback ports. For an existing pair of executables, pass
 the two paths in place of `--build-dir`. Those builds can supply transport
 diagnostics if they implement the starter's `diagnostics` command.
 
+Use `--planned` to drain admission before each stop. A leadership transfer
+must complete with a fresh write on the requested target. After restart the
+replica must apply through the committed application index recorded while
+it was offline before the rollout can continue.
+
+Pass `--baseline-manifest` and `--candidate-manifest` to the build helper to
+pin each complete stack independently. For release qualification run
+`rolling.py --planned --fixtures-dir /path/to/new-fixtures` with that build
+pair. The harness saves one stopped directory per replica and version for
+isolated recovery tests. It also starts the baseline against a copy of a
+candidate fixture with a future snapshot manifest and a torn log tail and
+checks that every file stays byte-for-byte unchanged when startup refuses.
+
 ## Run the nodes yourself
 
 ```sh
