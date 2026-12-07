@@ -1,0 +1,17 @@
+[package]
+name = "rafter-starter"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "A three-node durable Rafter key-value example."
+repository = "https://github.com/zraftz/rafter-starter"
+publish = false
+
+[dependencies]
+rafter = { git = "https://github.com/zraftz/rafter.git", rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0" }
+rafter-app = { git = "https://github.com/zraftz/rafter-app.git", rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495" }
+rafter-runtime = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
+rafter-service = { git = "https://github.com/zraftz/rafter-app.git", rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495" }
+rafter-storage = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
+rafter-transport-tls = { git = "https://github.com/zraftz/rafter-transport.git", rev = "242441e4caf3368ec7bea3059f0f4c89d39542de" }

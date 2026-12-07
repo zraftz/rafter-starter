@@ -1,0 +1,36 @@
+schema = 1
+default = "check"
+
+[execution]
+repository_state = "preserve"
+
+[tasks.format]
+description = "Check Rust formatting."
+run = ["cargo", "fmt", "--all", "--", "--check"]
+tools = ["cargo"]
+
+[tasks.architecture]
+description = "Check the starter's architecture contract."
+run = ["zrail", "check"]
+tools = ["zrail"]
+
+[tasks.scripts]
+description = "Check the demo and credential scripts' shell syntax."
+run = ["bash", "-c", "bash -n scripts/demo.sh && sh -n scripts/init-tls.sh"]
+tools = ["bash", "sh"]
+
+[tasks.clippy]
+description = "Lint the starter and its tests with warnings denied."
+run = ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]
+tools = ["cargo"]
+resources = ["cargo-target"]
+
+[tasks.test]
+description = "Run the starter's unit tests."
+run = ["cargo", "test", "--locked"]
+tools = ["cargo"]
+resources = ["cargo-target"]
+
+[tasks.check]
+description = "Check formatting, architecture, scripts, lints, and tests."
+needs = ["format", "architecture", "scripts", "clippy", "test"]

@@ -1,0 +1,42 @@
+# Architecture contract for the runnable single-group starter.
+schema = 2
+adapters = ["rust"]
+
+[repository]
+roots = ["."]
+exclude = ["target/**"]
+workspace_members = "exact"
+nested_git = "deny"
+submodules = "deny"
+symlinks = "inside"
+
+[dependencies]
+mode = "locked"
+unassigned_packages = "deny"
+cycles = "deny"
+
+[source.rust]
+module_docs = "required"
+facades = "declarative"
+entrypoints = "declarative"
+tests = "sibling"
+
+[[source.rust.file_roles]]
+path = "src/main.rs"
+role = "implementation"
+reason = "The binary entry point owns argument parsing and fixed local addresses."
+
+[source.rust.hygiene]
+unsafe = "deny"
+lint_suppressions = "reasoned"
+deny_methods = ["unwrap"]
+deny_macros = ["todo", "unimplemented", "dbg"]
+
+[[layer]]
+name = "starter"
+packages = ["rafter-starter"]
+may_depend_on = []
+reason = "The runnable example composes the pinned kernel, runtime, app, and transport."
+
+[layer.dependencies]
+external = "locked"
