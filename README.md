@@ -36,6 +36,11 @@ digest, and binary digest.
 ./scripts/rolling.py --build-dir /path/to/builds --run-dir /path/to/new-run
 ```
 
+Use `--baseline-kernel COMMIT --candidate-kernel COMMIT` to qualify another
+pair of full kernel commit SHAs. `--fetch-missing` fetches missing exact
+commits from the public zraftz repos, so CI can start with a fresh directory.
+The companion revisions stay pinned for both builds.
+
 The harness starts three baseline nodes, replaces them one at a time with
 the candidate, then rolls all three back using the same node IDs, data
 directories, and TLS identities. Each direction starts by replacing the

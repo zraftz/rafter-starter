@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the pinned pre-follower-hint and current Rafter starter pair."""
+"""Build two exact Rafter kernel revisions with the pinned starter stack."""
 
 import argparse
 import fcntl
@@ -32,6 +32,7 @@ CRATES = {
     "rafter-codec": "rafter-transport/crates/rafter-codec",
     "rafter-transport-tls": "rafter-transport/crates/rafter-transport-tls",
 }
+COMMIT_HASH = re.compile(r"[0-9a-f]{40}")
 GIT_DEPENDENCY = re.compile(
     r'^([\w-]+) = \{ git = "https://github\.com/zraftz/[\w-]+\.git", '
     r'rev = "[0-9a-f]{40}" \}$',
@@ -43,11 +44,37 @@ GIT_SOURCE = re.compile(
 )
 
 
+def contains_commit(repo, revision):
+    if not (repo / ".git").exists():
+        return False
+    result = subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0 and result.stdout.strip() == revision
+
+
+def fetch_commit(repo, name, revision):
+    has_checkout = (repo / ".git").exists()
+    if not has_checkout:
+        if repo.exists() and (not repo.is_dir() or any(repo.iterdir())):
+            raise ValueError(f"cannot initialize a Git checkout in {repo}")
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "--quiet", repo], check=True)
+    command = ["git", "-C", repo, "fetch", "--no-tags", "--no-write-fetch-head"]
+    shallow = not has_checkout or subprocess.check_output(
+        ["git", "-C", repo, "rev-parse", "--is-shallow-repository"], text=True
+    ).strip() == "true"
+    if shallow:
+        command.append("--depth=1")
+    command.extend([f"https://github.com/zraftz/{name}.git", revision])
+    subprocess.run(command, check=True)
+
+
 def archive(repo, revision, destination):
-    recorded = subprocess.check_output(
-        ["git", "-C", repo, "rev-parse", "--verify", f"{revision}^{{commit}}"], text=True
-    ).strip()
-    if recorded != revision:
+    if not contains_commit(repo, revision):
         raise ValueError(f"{repo} does not contain the pinned commit {revision}")
     contents = subprocess.check_output(["git", "-C", repo, "archive", revision])
     destination.mkdir()
@@ -77,8 +104,17 @@ def localize_sources(sources, repositories):
     localized, edits = GIT_SOURCE.subn("", original)
     if edits != len(CRATES):
         raise ValueError("starter lockfile contains an unexpected Git source")
-    # Only the Git source lines changed. Cargo's locked build verifies that the
-    # archived manifests still match the complete dependency graph.
+    kernel_manifest = sources / "rafter" / "Cargo.toml"
+    kernel_version = tomllib.loads(kernel_manifest.read_text())["package"]["version"]
+    if not isinstance(kernel_version, str):
+        raise ValueError("the kernel manifest must declare its package version")
+    old_version = next(item["version"] for item in original_packages if item["name"] == "rafter")
+    kernel_entry = '\n[[package]]\nname = "rafter"\nversion = '
+    old_entry = kernel_entry + json.dumps(old_version) + "\n"
+    if localized.count(old_entry) != 1:
+        raise ValueError("starter lockfile does not contain a unique kernel package entry")
+    localized = localized.replace(old_entry, kernel_entry + json.dumps(kernel_version) + "\n", 1)
+    # Cargo verifies the dependency graph with every registry record unchanged.
     lockfile.write_text(localized)
     return original_digest, sha256(lockfile)
 
@@ -99,6 +135,15 @@ def main():
     parser.add_argument(
         "--starter-rev", help="full starter commit hash, defaults to the checkout's HEAD"
     )
+    for variant, revision in KERNELS.items():
+        parser.add_argument(
+            f"--{variant}-kernel", default=revision, metavar="COMMIT",
+            help=f"full kernel commit hash for the {variant} build",
+        )
+    parser.add_argument(
+        "--fetch-missing", action="store_true",
+        help="fetch missing exact commits from the zraftz component repositories",
+    )
     parser.add_argument(
         "--target-dir", type=Path, help="reuse a Cargo target directory across builds"
     )
@@ -110,8 +155,14 @@ def main():
     starter_rev = args.starter_rev or subprocess.check_output(
         ["git", "-C", starter, "rev-parse", "HEAD"], text=True
     ).strip()
-    if not re.fullmatch("[0-9a-f]{40}", starter_rev):
+    if not COMMIT_HASH.fullmatch(starter_rev):
         parser.error("--starter-rev must be a full commit hash")
+    kernels = {"baseline": args.baseline_kernel, "candidate": args.candidate_kernel}
+    for variant, revision in kernels.items():
+        if not COMMIT_HASH.fullmatch(revision):
+            parser.error(f"--{variant}-kernel must be a full commit hash")
+    if kernels["baseline"] == kernels["candidate"]:
+        parser.error("baseline and candidate kernel commits must differ")
 
     root.mkdir()
     target = args.target_dir.resolve() if args.target_dir else root / "target"
@@ -120,13 +171,15 @@ def main():
         tool: subprocess.check_output([tool, "--version"], text=True).strip()
         for tool in ("cargo", "rustc")
     }
-    for variant, kernel in KERNELS.items():
+    for variant, kernel in kernels.items():
         folder = root / variant
         sources = folder / "sources"
         sources.mkdir(parents=True)
         revisions = {"rafter": kernel, **COMPANIONS, "rafter-starter": starter_rev}
         for repo, revision in revisions.items():
             checkout = starter if repo == "rafter-starter" else source_root / repo
+            if args.fetch_missing and repo != "rafter-starter" and not contains_commit(checkout, revision):
+                fetch_commit(checkout, repo, revision)
             archive(checkout, revision, sources / repo)
         release_lock, build_lock = localize_sources(sources, revisions)
         command = ["cargo", "build", "--locked", "--target-dir", target]
