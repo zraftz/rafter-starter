@@ -15,9 +15,9 @@ run = ["zrail", "check"]
 tools = ["zrail"]
 
 [tasks.scripts]
-description = "Check the demo and credential scripts' shell syntax."
-run = ["bash", "-c", "bash -n scripts/demo.sh && sh -n scripts/init-tls.sh"]
-tools = ["bash", "sh"]
+description = "Check shell syntax and the rolling builder and receipt logic."
+run = ["bash", "-c", "bash -n scripts/demo.sh && sh -n scripts/init-tls.sh && python3 -B scripts/test_rolling_tools.py"]
+tools = ["bash", "sh", "python3"]
 
 [tasks.clippy]
 description = "Lint the starter and its tests with warnings denied."

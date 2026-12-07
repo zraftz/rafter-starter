@@ -440,7 +440,10 @@ class Cluster:
 def build_pair(args):
     if args.build_dir is None:
         binaries = (args.baseline.resolve(), args.candidate.resolve())
-        return [(binary, binary_digest(binary), None) for binary in binaries]
+        builds = [(binary, binary_digest(binary), None) for binary in binaries]
+        if builds[0][1] == builds[1][1]:
+            raise ValueError("baseline and candidate are byte-identical")
+        return builds
 
     builds = []
     components = {"rafter", "rafter-app", "rafter-runtime", "rafter-starter", "rafter-transport"}
@@ -453,9 +456,11 @@ def build_pair(args):
         lockfile = directory / "sources" / "rafter-starter" / "Cargo.lock"
         if (
             not isinstance(revisions, dict)
-            or not components <= revisions.keys()
-            or any(not re.fullmatch(r"[0-9a-f]{40}", str(rev)) for rev in revisions.values())
-            or receipt.get("schema") != 1
+            or revisions.keys() != components
+            or any(not isinstance(rev, str) or not re.fullmatch(r"[0-9a-f]{40}", rev)
+                   for rev in revisions.values())
+            or type(receipt.get("schema")) is not int
+            or receipt["schema"] != 1
             or receipt.get("variant") != label
             or receipt.get("binary_sha256") != digest
             or receipt.get("lockfile_sha256") != file_digest(lockfile)
@@ -496,8 +501,6 @@ def main():
 
     builds = build_pair(args)
     (baseline, baseline_hash, _), (candidate, candidate_hash, _) = builds
-    if baseline_hash == candidate_hash:
-        raise ValueError("baseline and candidate are byte-identical")
     check_ports(args.base_port)
 
     if args.run_dir is None:
@@ -514,6 +517,8 @@ def main():
 
     log = RunLog(root)
     log(f"Run directory: {root}")
+    if baseline_hash == candidate_hash:
+        log("The two reviewed stack revisions produced byte-identical executables")
     for label, (binary, digest, receipt) in zip(("baseline", "candidate"), builds):
         log(f"{label} SHA-256 {digest} {binary}")
         if receipt:

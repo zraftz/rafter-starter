@@ -111,13 +111,18 @@ def package_version(sources, crate):
 
 
 def localize_sources(sources, repositories):
-    # Resolve every owned crate from the archived commit instead of Cargo's Git cache.
+    def local_dependency(match):
+        path = CRATES.get(match[1])
+        if path is None:
+            return match[0]
+        return f'{match[1]} = {{ path = "../{path}" }}'
+
+    # Resolve the starter's locked crates from the archived source. Component
+    # manifests can also declare their own pinned dev dependencies.
     for repo in repositories:
         manifest = sources / repo / "Cargo.toml"
         original = manifest.read_text()
-        localized = GIT_DEPENDENCY.sub(
-            lambda match: f'{match[1]} = {{ path = "../{CRATES[match[1]]}" }}', original
-        )
+        localized = GIT_DEPENDENCY.sub(local_dependency, original)
         if localized != original:
             manifest.write_text(localized)
 
