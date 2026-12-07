@@ -20,7 +20,8 @@ use rafter_app::{
 };
 use rafter_runtime::DurableRaftNode;
 use rafter_service::{
-    InboundEnvelopeError, ReadConsistency, TransportDriverOptions, TransportRaftDriver,
+    DriverUnavailableReason, InboundEnvelopeError, ReadConsistency, ReadError,
+    TransportDriverOptions, TransportRaftDriver, WriteError,
 };
 use rafter_storage::{
     FileRaftHardStateStore, FileRaftLogSegment, FileRaftNodeStores, PersistedRaftSnapshot,
@@ -199,11 +200,34 @@ impl Replica {
         ))
     }
 
+    pub(crate) fn admission(&self, draining: Option<bool>) -> Result<String> {
+        let handle = self.driver.handle();
+        let status = match draining {
+            Some(true) => handle.begin_drain()?,
+            Some(false) => handle.cancel_drain()?,
+            None => handle.drain_status()?,
+        };
+        Ok(format!(
+            "OK drain draining={} pending_reads={} pending_writes={}",
+            status.draining, status.pending_reads, status.pending_writes
+        ))
+    }
+
+    pub(crate) fn transfer(&mut self, target: NodeId) -> Result<String> {
+        let handle = self.driver.handle();
+        self.wait(handle.transfer_leadership(target))?
+            .ok_or_else(|| io::Error::other("leadership transfer acceptance timed out"))??;
+        Ok(format!("OK transfer target={}", target.0))
+    }
+
     pub(crate) fn put(&mut self, key: String, value: String) -> Result<String> {
         let handle = self.driver.handle();
         Ok(match self.wait(handle.write((key, value)))? {
             Some(Ok(receipt)) if receipt.result => format!("OK put index={}", receipt.index.0),
             Some(Ok(_)) => "ERR key capacity reached".to_owned(),
+            Some(Err(WriteError::Unavailable {
+                reason: DriverUnavailableReason::Draining,
+            })) => "ERR maintenance admission closed".to_owned(),
             Some(Err(error)) => format!("ERR {error}"),
             None => "ERR write outcome is unknown after timeout".to_owned(),
         })
@@ -217,6 +241,9 @@ impl Replica {
                     Some(value) => format!("OK value {value}"),
                     None => "OK missing".to_owned(),
                 },
+                Some(Err(ReadError::Unavailable {
+                    reason: DriverUnavailableReason::Draining,
+                })) => "ERR maintenance admission closed".to_owned(),
                 Some(Err(error)) => format!("ERR {error}"),
                 None => "ERR read timed out".to_owned(),
             },

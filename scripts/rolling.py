@@ -16,7 +16,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from shutil import copytree
 
+from rolling_compatibility import verify_startup_refusal
 from rolling_traffic import Traffic
 
 NODES = (1, 2, 3)
@@ -24,6 +26,8 @@ STATUS = re.compile(
     r"OK status role=(\w+) term=(\d+) commit=(\d+) applied=(\d+) snapshot=(\d+)"
 )
 WAIT_SECONDS = 25
+DRAIN = re.compile(r"OK drain draining=(true|false) pending_reads=(\d+) pending_writes=(\d+)")
+DRAIN_REFUSAL = "ERR maintenance admission closed"
 LEADERSHIP_ERRORS = {
     "get": (
         "canceled: leadership was lost",
@@ -168,7 +172,10 @@ class Cluster:
         if response.startswith("OK "):
             return response
         message = f"node {node} {' '.join(command)}: {response}"
-        if any(error in response for error in LEADERSHIP_ERRORS.get(command[0], ())):
+        if (
+            any(error in response for error in LEADERSHIP_ERRORS.get(command[0], ()))
+            or command[0] in ("get", "put") and response == DRAIN_REFUSAL
+        ):
             raise LeadershipChanged(message)
         if response.startswith("ERR write outcome is unknown") or response == "ERR read timed out":
             raise ControlUnavailable(message, may_have_run=True)
@@ -289,9 +296,15 @@ class Cluster:
             f"snapshot floor {snapshot_index}: {last}"
         )
 
-    def write(self, leader, phase):
+    def write(self, leader, phase, *, exact_deadline=None):
         key = f"write-{len(self.values) + 1}"
-        leader, response = self.leader_command(leader, "put", key, phase)
+        if exact_deadline is None:
+            leader, response = self.leader_command(leader, "put", key, phase)
+        else:
+            remaining = exact_deadline - time.monotonic()
+            if remaining <= 0:
+                raise ControlUnavailable("quorum probe deadline expired")
+            response = self.client(leader, "put", key, phase, timeout=min(7, remaining))
         receipt = re.fullmatch(r"OK put index=(\d+)", response)
         if receipt is None or int(receipt[1]) <= self.index:
             raise RuntimeError(f"node {leader} returned an invalid write receipt: {response}")
@@ -313,36 +326,115 @@ class Cluster:
             raise RuntimeError(f"node {leader} returned an invalid snapshot receipt: {response}")
         return leader, int(receipt[1])
 
-    def roll(self, phase, binary):
+    def drain(self, node, deadline):
+        response = self.client(node, "drain")
+        while time.monotonic() < deadline:
+            status = DRAIN.fullmatch(response)
+            if status is None or status[1] != "true":
+                raise RuntimeError(f"node {node} did not close admission: {response}")
+            if int(status[2]) == 0 and int(status[3]) == 0:
+                rejected = self.exchange(node, ("get", "write-1"), timeout=2)
+                if rejected != DRAIN_REFUSAL:
+                    raise RuntimeError(f"node {node} accepted a request during drain: {rejected}")
+                self.log(f"Node {node} drained with no pending requests")
+                return
+            time.sleep(0.1)
+            response = self.client(node, "drain-status", timeout=2)
+        raise RuntimeError(f"node {node} did not drain before the readiness deadline")
+
+    def planned_stop(self, node, phase):
+        if set(self.processes) != set(NODES):
+            raise RuntimeError("planned replacement requires all three replicas before drain")
+        deadline = time.monotonic() + self.ready_timeout
+        self.ready(deadline=deadline)
+        handed_off = False
+        try:
+            self.drain(node, deadline)
+            leader = self.ready(deadline=deadline)
+            if leader == node:
+                target = next(peer for peer in NODES if peer != node)
+                response = self.client(node, "transfer", str(target))
+                if response != f"OK transfer target={target}":
+                    raise RuntimeError(f"node {node} did not accept transfer to {target}: {response}")
+                while time.monotonic() < deadline:
+                    if self.ready(deadline=deadline) == target:
+                        try:
+                            self.write(target, f"{phase}-handoff", exact_deadline=deadline)
+                        except (LeadershipChanged, ControlUnavailable) as error:
+                            self.log(f"Waiting for a fresh write on transfer target {target}: {error}")
+                        else:
+                            self.log(f"Verified handoff {node} -> {target} with committed write at {self.index}")
+                            handed_off = True
+                            break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError(f"leadership handoff {node} -> {target} did not complete")
+            else:
+                self.write(leader, f"{phase}-preflight")
+            serving = self.ready(deadline=deadline)
+            if handed_off and serving != target:
+                raise RuntimeError(f"leadership changed after verified handoff to node {target}")
+            self.log(f"Both survivors applied the pre-stop floor {self.index}")
+            self.stop(node)
+        except (OSError, RuntimeError, KeyboardInterrupt):
+            if node in self.processes and self.processes[node].poll() is None:
+                try:
+                    self.client(node, "resume", timeout=2)
+                except (OSError, RuntimeError) as error:
+                    self.log(f"Could not resume admission on node {node}: {error}")
+            raise
+        return handed_off
+
+    def roll(self, phase, binary, *, planned=False, fixtures=None):
         self.set_phase(phase)
         leader = self.ready()
         # Reopen a local snapshot, then force a newer one across the version boundary.
         leader, _ = self.compact(leader)
         order = [leader, *(node for node in NODES if node != leader)]
+        handoffs = 0
         for step, node in enumerate(order, start=1):
-            self.set_phase(f"{phase}-{step}-offline")
-            self.log(f"{phase} {step}/3: stopping node {node}")
-            self.stop(node)
+            if planned:
+                self.set_phase(f"{phase}-{step}-maintenance")
+            self.log(f"{phase} {step}/3: preparing node {node} for replacement")
+            if planned:
+                handoffs += int(self.planned_stop(node, f"{phase}-{step}"))
+            else:
+                self.stop(node)
             stopped = time.monotonic()
+            self.set_phase(f"{phase}-{step}-offline")
+            if fixtures is not None:
+                variant = "baseline" if phase == "upgrade" else "candidate"
+                copytree(self.root / f"node-{node}", fixtures / variant / f"node-{node}")
             survivor = self.ready()
             survivor = self.write(survivor, f"{phase}-{step}-offline")
             elapsed = time.monotonic() - stopped
             reader = self.check_values(survivor)
 
             snapshot = self.compact(reader)[1] if step == 1 else 0
+            # Planned maintenance accepts either valid recovery path. The fault
+            # runs separately require snapshot installation across the versions.
+            required_snapshot = 0 if planned else snapshot
             self.set_phase(f"{phase}-{step}-catchup")
-            requirement = f"snapshot >= {snapshot}" if snapshot else f"applied >= {self.index}"
+            requirement = f"fixed applied floor {self.index}"
+            if required_snapshot:
+                requirement += f" and snapshot >= {required_snapshot}"
             self.log(f"{phase} {step}/3: starting node {node} with {binary}; waiting for {requirement}")
             self.start(node, binary)
-            leader = self.ready(snapshot_node=node, snapshot_index=snapshot)
+            leader = self.ready(snapshot_node=node, snapshot_index=required_snapshot)
+            recovered_floor = self.index
             self.write(leader, f"{phase}-{step}-rejoined")
             self.check_values(self.ready())
-            recovery = f"snapshot {snapshot}" if snapshot else "log"
+            if planned:
+                recovery = f"fixed applied floor {recovered_floor}"
+            else:
+                recovery = f"snapshot {snapshot}" if snapshot else "log"
             self.log(
                 f"{phase} {step}/3: replaced node {node}; "
                 f"quorum wrote in {elapsed:.2f}s via node {survivor}; "
                 f"node {node} caught up via {recovery}"
             )
+        if planned and handoffs == 0:
+            raise RuntimeError(f"{phase} completed without exercising a verified leadership handoff")
 
 
 def build_pair(args):
@@ -382,7 +474,10 @@ def main():
     parser.add_argument("--build-dir", type=Path, help="directory from build-rolling.py with both receipts")
     parser.add_argument("--base-port", type=int, default=7100, help="first of six local ports")
     parser.add_argument("--run-dir", type=Path, help="new directory for retained data and logs")
-    parser.add_argument("--crash", action="store_true", help="kill each replaced node with SIGKILL")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--crash", action="store_true", help="kill each replaced node with SIGKILL")
+    mode.add_argument("--planned", action="store_true", help="drain and verify handoff before stopping")
+    parser.add_argument("--fixtures-dir", type=Path, help="retain stopped replica directories in a new path")
     parser.add_argument("--ready-timeout", type=float, default=WAIT_SECONDS, metavar="SECONDS",
                         help="time limit for an election or for a node to catch up (default 25)")
     parser.add_argument("--diagnostic-after", type=float, default=4, metavar="SECONDS",
@@ -411,6 +506,12 @@ def main():
         root = args.run_dir.resolve()
         root.mkdir(mode=0o700)
 
+    fixtures = args.fixtures_dir.resolve() if args.fixtures_dir is not None else None
+    if fixtures is not None:
+        fixtures.mkdir(mode=0o700, parents=True)
+        for variant in ("baseline", "candidate"):
+            (fixtures / variant).mkdir()
+
     log = RunLog(root)
     log(f"Run directory: {root}")
     for label, (binary, digest, receipt) in zip(("baseline", "candidate"), builds):
@@ -433,7 +534,7 @@ def main():
         traffic.start()
         for phase, binary in (("upgrade", candidate), ("rollback", baseline)):
             before = traffic.stats()
-            cluster.roll(phase, binary)
+            cluster.roll(phase, binary, planned=args.planned, fixtures=fixtures)
             after = traffic.stats()
             if any(after[name] <= before[name] for name in ("reads", "writes")):
                 raise RuntimeError(f"no successful continuous reads or writes during {phase}")
@@ -464,6 +565,9 @@ def main():
             )
         finally:
             cluster.cleanup()
+    if args.planned and fixtures is not None:
+        verify_startup_refusal(baseline, fixtures, root, args.base_port)
+        log("Verified baseline startup refused incompatible snapshot before repairing the torn log tail")
     log(f"PASS: all three nodes applied {len(cluster.values)} verified marker writes.")
 
 
